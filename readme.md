@@ -61,7 +61,7 @@ Settings are saved in `plugins/RDR2.FusionFix.cfg`, which is written in full wit
 
 ### Fixes
 
-- **Cutscenes on ultrawide screens** fill the screen and keep the framing of the original 16:9 picture. The original boxes them in with bars on all four sides of a 21:9 or 32:9 screen; now they fill a 21:9 screen and the full height of a 32:9 screen, and show the same part of the scene as on a 16:9 screen
+- **Cutscenes on ultrawide screens** fill the screen and keep the framing of the original 16:9 picture. The original boxes them in with bars on all four sides of a 21:9 or 32:9 screen; now they fill a 21:9 screen and the full height of a 32:9 screen, and show the same part of the scene as on a 16:9 screen, with the same depth of field
 - **Black side bars** behind the pause menu, shops and the photo mode on screens wider than 16:9 are gone
 - **Full-screen picture effects** in cutscenes, the pause menu and the photo mode keep their proportions and fill wider screens, without smeared edges
 - **Typing lags in other programs** while the game runs: the game no longer installs a system-wide keyboard hook

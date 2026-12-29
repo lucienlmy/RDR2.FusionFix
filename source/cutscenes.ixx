@@ -53,10 +53,11 @@ namespace
             return *reinterpret_cast<T*>(base + offset);
         }
 
-        // The aspect ratio the cutscene is framed for, 2.35:1 for most of them
-        float FramedAspect()
+        // The aspect ratio the picture is framed for, 2.35:1 for most cutscenes. The state is either the one being
+        // updated or the render thread's copy: the game clears "a script asked for the bars" once it has copied it.
+        float FramedAspect(uint8_t* state)
         {
-            float aspect = Field<uint8_t>(State, ScriptActive) ? Field<float>(State, ScriptAspect) : Field<float>(State, SceneAspect);
+            float aspect = Field<uint8_t>(state, ScriptActive) ? Field<float>(State, ScriptAspect) : Field<float>(State, SceneAspect);
             return aspect > 0.0f ? aspect : Aspect16x9;
         }
     }
@@ -82,6 +83,13 @@ namespace
         return std::min(1.0f, Aspect16x9 / std::min(screenAspect, framedAspect));
     }
 
+    // The part of the vertical picture that is left, in the tangent of half the field of view, at the bars' weight
+    float PictureScale(uint8_t* state)
+    {
+        const float weight = BarWeight(state);
+        return 1.0f + (FovScale(ScreenAspect(), Letterbox::FramedAspect(state)) - 1.0f) * weight;
+    }
+
     // A screen within 5% of the framed aspect ratio (2.37:1 and 2.39:1 screens for 2.35:1 cutscenes) gets no thin
     // bars: the picture fills it
     bool NearlyFramedAspect(float screenAspect, float framedAspect)
@@ -95,6 +103,7 @@ namespace
     SafetyHookMid SetPerspectiveHook{};
     SafetyHookMid StoreFovHook{};
     SafetyHookMid SetFarClipHook{};
+    SafetyHookMid DepthOfFieldHook{};
     SafetyHookInline CopyLetterboxHook{};
     SafetyHookInline DrawMenuBarsHook{};
     SafetyHookInline FitOverlayHook{};
@@ -105,11 +114,7 @@ namespace
 #ifdef ASI_OVERLAY
         StoryDebug::Perspective(ctx);
 #endif
-        const float weight = BarWeight(Letterbox::State);
-        if (weight <= 0.0f)
-            return;
-
-        const float scale = 1.0f + (FovScale(ScreenAspect(), Letterbox::FramedAspect()) - 1.0f) * weight;
+        const float scale = PictureScale(Letterbox::State);
         if (scale >= 1.0f)
             return;
 
@@ -133,6 +138,18 @@ namespace
         ctx.xmm1.f32[0] = *reinterpret_cast<float*>(ctx.rbx + ViewportFov);
     }
 
+    // Depth of field works with the lens of the camera's own field of view and a sensor 24 mm high. The narrowed
+    // picture is a crop of that sensor: with the height of the crop the blur grows with the picture, and the same
+    // distances stay sharp.
+    void SetDepthOfField(SafetyHookContext& ctx)
+    {
+        constexpr ptrdiff_t InverseSensorHeight = 0x4C;
+
+        const float scale = PictureScale(Letterbox::State + Letterbox::DrawCopy);
+        if (scale < 1.0f)
+            *reinterpret_cast<float*>(ctx.rdi + InverseSensorHeight) /= scale;
+    }
+
     // The game hands the letterbox state to the render thread once a frame. The bars are drawn from that copy, and the
     // passes that keep the picture inside the bars (the opening's photographic filter, subtitles, credits) take their
     // area from it, so the copy gets only the bars the setting asks for, around the largest rectangle of the framed
@@ -146,7 +163,7 @@ namespace
             return;
 
         const float screenAspect = ScreenAspect();
-        const float framedAspect = Letterbox::FramedAspect();
+        const float framedAspect = Letterbox::FramedAspect(copy);
         const int mode = FixSettings().Int("MAIN.CutsceneBorders");
 
         float top = 0.0f;
@@ -250,6 +267,10 @@ public:
             pattern = hook::pattern("F3 0F 10 8B 40 07 00 00 F3 0F 11 74 24 20 F3 0F 10 50 30 E8");
             auto setFarClip = pattern.get_first(19);
 
+            // Depth of field's lens: mov dword ptr [settings + 4Ch], 1/24; ... movss [settings + 44h], focal length
+            pattern = hook::pattern("C7 47 4C AB AA 2A 3D F3 0F 59 DD F3 0F 5E E0");
+            auto depthOfField = pattern.get_first(7);
+
             // The copy for the render thread: movups xmm0, [state]; ... mov byte ptr [state + 2], 0; ret
             pattern = hook::pattern("0F 10 05 ? ? ? ? 8B 05 ? ? ? ? F2 0F 10 0D ? ? ? ? 0F 11 05 ? ? ? ? 89 05 ? ? ? ? F2 0F 11 0D ? ? ? ? C6 05 ? ? ? ? 00 C3");
             auto copyLetterbox = pattern.get_first();
@@ -267,6 +288,7 @@ public:
             SetPerspectiveHook = safetyhook::create_mid(setPerspective, SetPerspective);
             StoreFovHook = safetyhook::create_mid(storeFov, StoreFov);
             SetFarClipHook = safetyhook::create_mid(setFarClip, SetFarClip);
+            DepthOfFieldHook = safetyhook::create_mid(depthOfField, SetDepthOfField);
             CopyLetterboxHook = safetyhook::create_inline(copyLetterbox, CopyLetterbox);
             DrawMenuBarsHook = safetyhook::create_inline(drawMenuBars, DrawMenuBars);
             FitOverlayHook = safetyhook::create_inline(fitOverlay, FitOverlay);
