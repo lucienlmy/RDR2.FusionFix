@@ -89,7 +89,12 @@ namespace
         return std::abs(screenAspect / framedAspect - 1.0f) < 0.05f;
     }
 
+    // The field of view a viewport's projection was last built with, corrected where the correction applied
+    constexpr ptrdiff_t ViewportFov = 0x650;
+
     SafetyHookMid SetPerspectiveHook{};
+    SafetyHookMid StoreFovHook{};
+    SafetyHookMid SetFarClipHook{};
     SafetyHookInline CopyLetterboxHook{};
     SafetyHookInline DrawMenuBarsHook{};
     SafetyHookInline FitOverlayHook{};
@@ -111,6 +116,21 @@ namespace
         constexpr float ToRadians = 3.14159265358979f / 360.0f;
         const float fov = ctx.xmm1.f32[0];
         ctx.xmm1.f32[0] = std::atan(std::tan(fov * ToRadians) * scale) / ToRadians;
+    }
+
+    // At the end of the update the game stores the camera's field of view for the next frame, which builds the previous
+    // frame's projection from it for the motion vectors. It has to be the field of view the picture was drawn with:
+    // otherwise a still picture counts as zooming and gets motion blur.
+    void StoreFov(SafetyHookContext& ctx)
+    {
+        ctx.rax = *reinterpret_cast<uint32_t*>(ctx.rbx + ViewportFov);
+    }
+
+    // The game sets the projection again from the camera's field of view when it changes the far clip distance later in
+    // the frame
+    void SetFarClip(SafetyHookContext& ctx)
+    {
+        ctx.xmm1.f32[0] = *reinterpret_cast<float*>(ctx.rbx + ViewportFov);
     }
 
     // The game hands the letterbox state to the render thread once a frame. The bars are drawn from that copy, and the
@@ -222,6 +242,14 @@ public:
             pattern = hook::pattern("F3 0F 10 4F 60 F3 0F 11 44 24 ? E8");
             auto setPerspective = pattern.get_first(11);
 
+            // The end of that update: mov eax, [frame + 60h]; lea r11, [rsp + 120h]; ... mov [viewport + 820h], eax
+            pattern = hook::pattern("8B 47 60 4C 8D 9C 24 20 01 00 00");
+            auto storeFov = pattern.get_first(3);
+
+            // The far clip distance: movss xmm1, [viewport + 740h] (field of view); ... call SetPerspective
+            pattern = hook::pattern("F3 0F 10 8B 40 07 00 00 F3 0F 11 74 24 20 F3 0F 10 50 30 E8");
+            auto setFarClip = pattern.get_first(19);
+
             // The copy for the render thread: movups xmm0, [state]; ... mov byte ptr [state + 2], 0; ret
             pattern = hook::pattern("0F 10 05 ? ? ? ? 8B 05 ? ? ? ? F2 0F 10 0D ? ? ? ? 0F 11 05 ? ? ? ? 89 05 ? ? ? ? F2 0F 11 0D ? ? ? ? C6 05 ? ? ? ? 00 C3");
             auto copyLetterbox = pattern.get_first();
@@ -237,6 +265,8 @@ public:
             });
 #endif
             SetPerspectiveHook = safetyhook::create_mid(setPerspective, SetPerspective);
+            StoreFovHook = safetyhook::create_mid(storeFov, StoreFov);
+            SetFarClipHook = safetyhook::create_mid(setFarClip, SetFarClip);
             CopyLetterboxHook = safetyhook::create_inline(copyLetterbox, CopyLetterbox);
             DrawMenuBarsHook = safetyhook::create_inline(drawMenuBars, DrawMenuBars);
             FitOverlayHook = safetyhook::create_inline(fitOverlay, FitOverlay);
